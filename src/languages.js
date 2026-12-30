@@ -195,7 +195,7 @@ function roleOf(ending) {
  * @returns {string | undefined} Nothing when the prompt isn't understood well enough
  */
 export function meaningOf(template, filler) {
-  const words = template.match(/\{\w+\}|[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}]+)?|['’][\p{L}\p{M}]+/gu) ?? [];
+  const words = template.match(/\{+\w+\}+|[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}]+)?|['’][\p{L}\p{M}]+/gu) ?? [];
   const parts = [];
   let role = '';
   let unknown = 0;

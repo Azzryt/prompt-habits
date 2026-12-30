@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { keyOf, literalKeyOf } from './habits.js';
+import { keyOfTemplate, literalKeyOf } from './habits.js';
 
 export const defaultStorePath = (home = homedir()) => join(home, '.prompt-habits', 'store.json');
 
@@ -37,10 +37,10 @@ async function readStore(path) {
 // Older stores counted each date or version as three numbers, shifting any later numbers too.
 function hiddenKeys(text) {
   const id = literalKeyOf(text);
-  const expanded = id.replace(/\{(?:date|version)\d*\}/g, '{number} {number} {number}');
+  const expanded = id.replace(/(?<!\{)\{(?:date|version)\d*\}(?!\})/g, '{number} {number} {number}');
   if (expanded === id) return [id];
   let n = 0;
-  const legacy = expanded.replace(/\{number\d*\}/g, () => {
+  const legacy = expanded.replace(/(?<!\{)\{number\d*\}(?!\})/g, () => {
     n += 1;
     return n === 1 ? '{number}' : `{number${n}}`;
   });
@@ -50,7 +50,7 @@ function hiddenKeys(text) {
 // Older keys kept a Turkish number ending as a separate word, without
 // the apostrophe. The most common wording may now have a different ending.
 function matchesHidden(text) {
-  const key = keyOf(text);
+  const key = keyOfTemplate(text);
   const keys = hiddenKeys(text);
   const hasEnding = /(?:\d|\{number\d*\})['’]/u.test(text);
   return (id) => {
@@ -59,7 +59,7 @@ function matchesHidden(text) {
     // Keys that start with ~ already hold the meaning. Older ones hold words in one language.
     if (id.startsWith('~')) return false;
     const plain = hasEnding ? id.replace(/(\{number\d*\}) y?[ıiuü](?= |$)/gu, '$1') : id;
-    return keys.includes(plain) || keyOf(plain) === key;
+    return keys.includes(plain) || keyOfTemplate(plain) === key;
   };
 }
 
@@ -103,7 +103,7 @@ export async function openStore(path = defaultStorePath()) {
     /** Forgets a saved prompt, or stops suggesting one found in history. */
     hide: (text) =>
       update((latest) => {
-        const id = keyOf(text);
+        const id = keyOfTemplate(text);
         for (const [name, saved] of Object.entries(latest.saved)) {
           if (name === text || saved === text) delete latest.saved[name];
         }

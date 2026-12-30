@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { DEFAULT_MIN_USES, fillTemplate, findHabits, formatUses, keyOf, suggest, variablesOf } from './habits.js';
+import { DEFAULT_MIN_USES, fillTemplate, findHabits, formatUses, keyOf, keyOfTemplate, suggest, variablesOf } from './habits.js';
 import { createHistoryLoader } from './history.js';
 import { toName } from './names.js';
 import { openStore } from './store.js';
@@ -73,7 +73,8 @@ export async function createServer({
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ draft, after, limit }) => {
-      const found = suggest(await habits(), { draft, after, project, limit });
+      const saved = store.saved.filter(({ text }) => !store.isHidden(text)).map(({ text }) => text);
+      const found = suggest(await habits(), { draft, after, project, limit, saved });
       if (!found.length) {
         return reply(`No repeated prompts found yet. A prompt counts after being used ${formatUses(minUses)}.`);
       }
@@ -85,7 +86,7 @@ export async function createServer({
     'save_prompt',
     {
       title: 'Save prompt',
-      description: 'Saves a prompt as a command. Only when the person asks. {placeholders} become arguments.',
+      description: 'Saves a prompt as a command. Only when the person asks. {placeholders} become arguments. Use double braces for literal braces.',
       inputSchema: z.object({
         text: z.string().trim().min(1),
         name: z.string().optional().describe('Short command name. Made from the text by default'),
@@ -114,11 +115,12 @@ export async function createServer({
     },
     async ({ text }) => {
       const visible = await habits();
-      const id = keyOf(text);
+      const id = keyOfTemplate(text);
       const saved = store.saved.some((prompt) => prompt.name === text || prompt.text === text);
-      if (!saved && !visible.some((habit) => habit.id === id)) return reply('No matching prompt found.');
+      const match = visible.find((habit) => habit.id === id) ?? visible.find((habit) => habit.id === keyOf(text));
+      if (!saved && !match) return reply('No matching prompt found.');
 
-      await store.hide(text);
+      await store.hide(saved ? text : match.text);
       const remaining = new Set(store.saved.map((prompt) => prompt.text));
       for (const habit of visible) {
         if (!store.isHidden(habit.text)) remaining.add(habit.text);

@@ -91,6 +91,32 @@ test('variablesOf and fillTemplate', () => {
   assert.equal(fillTemplate('{text}', { text: '$& {number}' }), '$& {number}');
 });
 
+test('literal braces are not inferred arguments, even beside generated placeholders', () => {
+  const literal = toTemplate('explain {foo} here');
+  assert.equal(literal, 'explain {{foo}} here');
+  assert.deepEqual(variablesOf(literal), []);
+  assert.equal(fillTemplate(literal, { foo: 'ignored' }), 'explain {foo} here');
+
+  const mixed = toTemplate('show {number} and {number2} for PR 7 and 8');
+  assert.equal(mixed, 'show {{number}} and {{number2}} for PR {number} and {number2}');
+  assert.deepEqual(variablesOf(mixed), ['number', 'number2']);
+  assert.equal(fillTemplate(mixed, { number: '42', number2: '43' }), 'show {number} and {number2} for PR 42 and 43');
+
+  for (const text of ['keep {{foo}}', 'show an unmatched { brace', 'ordinary text }']) {
+    assert.equal(fillTemplate(toTemplate(text)), text);
+  }
+  assert.deepEqual(variablesOf('save {{foo}} with {foo}'), ['foo']);
+  assert.equal(fillTemplate('save {{foo}} with {foo}', { foo: '{bar}' }), 'save {foo} with {bar}');
+});
+
+test('a literal placeholder and an inferred argument remain distinct habits', () => {
+  const habits = habitsOf([...daily(['review PR {number}'], 3), ...daily(['review PR 7', 'review PR 8', 'review PR 9'], 1)]);
+  const texts = habits.map((habit) => habit.text).sort();
+  assert.deepEqual(texts, ['review PR {number}', 'review PR {{number}}']);
+  assert.notEqual(keyOf('review PR {number}'), keyOf('review PR 7'));
+  assert.notEqual(keyOf('review PR {number}'), keyOf('review PR {{number}}'));
+});
+
 test('keyOf joins wordings that ask for the same thing', () => {
   assert.equal(keyOf('Run the tests!'), keyOf('please run test'));
   assert.equal(keyOf('fix issue 4'), keyOf('Fix issue 19.'));
@@ -252,4 +278,20 @@ test('additional file names are grouped as a single habit', () => {
   assert.equal(habit?.text, 'explain {path}');
   assert.equal(habit.uses, 3);
   assert.equal(fillTemplate(habit.text, { path: 'main.dart' }), 'explain main.dart');
+});
+
+test('saved suggestions take precedence and do not duplicate an equivalent history habit', () => {
+  const habits = findHabits([
+    { text: 'review PR 1', time: 1 },
+    { text: 'review PR 2', time: 2 },
+    { text: 'review PR 3', time: 3 },
+  ], { now: 3 });
+  const saved = ['review PR {number}', 'write release notes', 'write release notes'];
+  assert.deepEqual(suggest(habits, { saved }).map(({ text, reason }) => ({ text, reason })), [
+    { text: 'review PR {number}', reason: 'saved' },
+    { text: 'write release notes', reason: 'saved' },
+  ]);
+  assert.equal(suggest(habits, { saved, limit: 1 }).length, 1);
+  assert.deepEqual(suggest(habits, { saved, draft: 'release' }).map(({ text }) => text), ['write release notes']);
+  assert.deepEqual(suggest(habits, { saved, after: 'review PR 4' }).map(({ text }) => text), ['write release notes']);
 });

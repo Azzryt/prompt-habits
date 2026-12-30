@@ -33,6 +33,8 @@ export interface SuggestContext {
   after?: string;
   project?: string;
   limit?: number;
+  /** Explicitly saved prompts to suggest regardless of history use count. */
+  saved?: readonly string[];
 }
 
 export function toTemplate(text: string): string;

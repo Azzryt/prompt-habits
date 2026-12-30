@@ -58,6 +58,34 @@ test('repeated prompts become commands with arguments', async () => {
   await client.close();
 });
 
+test('history braces stay literal over MCP and saved prompt placeholders still work', async (t) => {
+  const braceHome = await mkdtemp(join(tmpdir(), 'prompt-habits-braces-'));
+  t.after(() => rm(braceHome, { recursive: true, force: true }));
+  await mkdir(join(braceHome, '.codex'));
+  const prompts = ['explain {foo} here', 'review {number} PR 7'];
+  await writeFile(join(braceHome, '.codex', 'history.jsonl'), Array.from({ length: 3 }, (_, i) =>
+    prompts.map((text) => JSON.stringify({ session_id: `brace-${i}`, ts: Math.floor(Date.now() / 1000) - i, text })).join('\n'),
+  ).join('\n'));
+  const client = new Client({ name: 'test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], env: { ...env, HOME: braceHome, USERPROFILE: braceHome } }));
+  t.after(() => client.close());
+  const { prompts: available } = await client.listPrompts();
+  const literal = available.find((prompt) => prompt.name === 'explain-foo-here');
+  assert.ok(literal);
+  assert.deepEqual(literal.arguments ?? [], []);
+  assert.equal((await client.getPrompt({ name: literal.name })).messages[0].content.text, 'explain {foo} here');
+
+  const mixed = available.find((prompt) => prompt.name === 'review-number-pr-number');
+  assert.deepEqual(mixed.arguments.map(({ name }) => name), ['number']);
+  assert.equal((await client.getPrompt({ name: mixed.name, arguments: { number: '42' } })).messages[0].content.text, 'review {number} PR 42');
+  await call(client, 'save_prompt', { name: 'saved-braces', text: 'show {{foo}} then {foo}' });
+  assert.equal((await client.getPrompt({ name: 'saved-braces', arguments: { foo: 'value' } })).messages[0].content.text, 'show {foo} then value');
+
+  assert.equal(await call(client, 'hide_prompt', { text: 'explain {{foo}} here' }), 'Hidden.');
+  assert.ok(!(await promptNames(client)).includes('explain-foo-here'));
+  assert.doesNotMatch(await call(client, 'suggest_prompts', { limit: 20 }), /explain/);
+});
+
 test('--min-uses sets the cutoff for the list and its empty message', async () => {
   const run = async (...args) => (await promisify(execFile)(process.execPath, [CLI, ...args], { env })).stdout;
   assert.match(await run('changelog'), /used 3 times/);
@@ -172,7 +200,6 @@ test('command line completes drafts starting with mcp instead of starting the se
   assert.equal(JSON.parse(stdout)[0].text, 'mcp server setup guide');
 });
 
-
 test('suggestions refresh as a history file is edited or removed without restarting MCP', async (t) => {
   const liveHome = await mkdtemp(join(tmpdir(), 'prompt-habits-live-'));
   t.after(() => rm(liveHome, { recursive: true }));
@@ -193,4 +220,30 @@ test('suggestions refresh as a history file is edited or removed without restart
   assert.doesNotMatch(await call(client, 'suggest_prompts'), /review the tests/);
   await rm(path);
   assert.match(await call(client, 'suggest_prompts'), /No repeated prompts/);
+});
+
+test('saved prompts are suggested immediately by MCP and the CLI', async (t) => {
+  const savedHome = await mkdtemp(join(tmpdir(), 'prompt-habits-saved-'));
+  t.after(() => rm(savedHome, { recursive: true, force: true }));
+  const savedEnv = { ...env, HOME: savedHome, USERPROFILE: savedHome };
+  const client = new Client({ name: 'test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], env: savedEnv }));
+  t.after(() => client.close());
+  const run = async (...args) =>
+    (await promisify(execFile)(process.execPath, [CLI, ...args], { env: savedEnv })).stdout;
+
+  const text = 'translate {text} to Turkish';
+  await call(client, 'save_prompt', { text, name: 'translation' });
+  assert.equal(await call(client, 'suggest_prompts', { draft: 'trans' }), '1. translate {text} to Turkish (saved)');
+  assert.match(await call(client, 'suggest_prompts', { draft: 'unrelated' }), /No repeated prompts/);
+
+  const found = JSON.parse(await run('--json', '--min-uses', '9', 'trans'));
+  assert.deepEqual(found.map(({ text, uses, reason }) => ({ text, uses, reason })), [{ text, uses: 0, reason: 'saved' }]);
+  assert.deepEqual(JSON.parse(await run('--json', 'unrelated')), []);
+
+  await call(client, 'save_prompt', { text, name: 'translation-alias' });
+  assert.equal(await call(client, 'suggest_prompts', { draft: 'trans' }), '1. translate {text} to Turkish (saved)');
+  await call(client, 'hide_prompt', { text });
+  assert.match(await call(client, 'suggest_prompts', { draft: 'trans' }), /No repeated prompts/);
+  assert.deepEqual(JSON.parse(await run('--json', 'trans')), []);
 });
