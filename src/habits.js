@@ -29,7 +29,8 @@ const VARIABLES = [
   ['time', /(?<![\p{L}\p{N}:])(?:[01]?\d|2[0-3]):[0-5]\d(?![\p{L}\p{N}:])/gu],
   // A Git object name is 7–40 hex characters, with at least one digit and one letter a–f.
   ['commit', /(?<![\p{L}\p{M}\p{N}_])(?=[a-fA-F0-9]{0,39}\d)(?=[a-fA-F0-9]*[a-fA-F])[a-fA-F0-9]{7,40}(?![\p{L}\p{M}\p{N}_])/gu],
-  ['number', /(?<![\p{L}\p{N}])\d+(?![\p{L}\p{N}])/gu],
+  // Decimals and comma-grouped thousands count as one number.
+  ['number', /(?<![\p{L}\p{N}])(?:\d{1,3}(?:,\d{3})+(?:\.\d+(?!\.\d))?|(?<!\d\.)\d+\.\d+(?!\.\d)|\d+)(?![\p{L}\p{N}])/gu],
 ];
 
 // Words that don't change what is asked. English, German and Turkish.
