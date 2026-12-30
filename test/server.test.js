@@ -58,6 +58,34 @@ test('repeated prompts become commands with arguments', async () => {
   await client.close();
 });
 
+test('history braces stay literal over MCP and saved prompt placeholders still work', async (t) => {
+  const braceHome = await mkdtemp(join(tmpdir(), 'prompt-habits-braces-'));
+  t.after(() => rm(braceHome, { recursive: true, force: true }));
+  await mkdir(join(braceHome, '.codex'));
+  const prompts = ['explain {foo} here', 'review {number} PR 7'];
+  await writeFile(join(braceHome, '.codex', 'history.jsonl'), Array.from({ length: 3 }, (_, i) =>
+    prompts.map((text) => JSON.stringify({ session_id: `brace-${i}`, ts: Math.floor(Date.now() / 1000) - i, text })).join('\n'),
+  ).join('\n'));
+  const client = new Client({ name: 'test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], env: { ...env, HOME: braceHome, USERPROFILE: braceHome } }));
+  t.after(() => client.close());
+  const { prompts: available } = await client.listPrompts();
+  const literal = available.find((prompt) => prompt.name === 'explain-foo-here');
+  assert.ok(literal);
+  assert.deepEqual(literal.arguments ?? [], []);
+  assert.equal((await client.getPrompt({ name: literal.name })).messages[0].content.text, 'explain {foo} here');
+
+  const mixed = available.find((prompt) => prompt.name === 'review-number-pr-number');
+  assert.deepEqual(mixed.arguments.map(({ name }) => name), ['number']);
+  assert.equal((await client.getPrompt({ name: mixed.name, arguments: { number: '42' } })).messages[0].content.text, 'review {number} PR 42');
+  await call(client, 'save_prompt', { name: 'saved-braces', text: 'show {{foo}} then {foo}' });
+  assert.equal((await client.getPrompt({ name: 'saved-braces', arguments: { foo: 'value' } })).messages[0].content.text, 'show {foo} then value');
+
+  assert.equal(await call(client, 'hide_prompt', { text: 'explain {{foo}} here' }), 'Hidden.');
+  assert.ok(!(await promptNames(client)).includes('explain-foo-here'));
+  assert.doesNotMatch(await call(client, 'suggest_prompts', { limit: 20 }), /explain/);
+});
+
 test('--min-uses sets the cutoff for the list and its empty message', async () => {
   const run = async (...args) => (await promisify(execFile)(process.execPath, [CLI, ...args], { env })).stdout;
   assert.match(await run('changelog'), /used 3 times/);

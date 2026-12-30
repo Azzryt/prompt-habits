@@ -46,7 +46,7 @@ Then ask "what do I usually ask next?", or pick a command from your client's pro
 | --- | --- |
 | Prompts | Your 20 strongest habits and everything you saved, as commands. Clients that support MCP prompts show them in a menu. |
 | `suggest_prompts` | Suggests prompts, optionally to complete a `draft` or to follow the prompt in `after`. |
-| `save_prompt` | Saves a prompt as a command. `{placeholders}` become arguments. If the name was in use, the reply shows the prompt it replaced. |
+| `save_prompt` | Saves a prompt as a command. `{placeholders}` become arguments; double braces preserve literal braces. If the name was in use, the reply shows the prompt it replaced. |
 | `hide_prompt` | Stops suggesting a prompt. |
 
 New habits show up in `suggest_prompts` right away, and in the command menu when the server restarts.

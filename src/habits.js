@@ -34,52 +34,74 @@ const FILLER = new Set([
   'lütfen', 'şimdi', 'tamam', 'hadi', 'knk', 'kanka', 'bi', 'bir',
 ]);
 
-/** Replaces the changing parts with {placeholders}: "review PR 12" → "review PR {number}" */
-export function toTemplate(text) {
+// Double a literal brace, so it cannot be mistaken for an inferred argument.
+function makeTemplate(text, escapeBraces) {
   let template = text.trim();
+  if (escapeBraces) template = template.replace(/[{}]/g, (brace) => brace.repeat(2));
   for (const [name, pattern] of VARIABLES) {
     // Most prompts contain no candidate hash; avoid an additional replacement pass for them.
     if (name === 'commit' && !/[a-fA-F0-9]{7}/.test(template)) continue;
-    // Skip what an earlier pattern already replaced.
-    template = template.replace(/\{\w+\}|[^{]+|\{/g, (part) =>
-      /^\{\w+\}$/.test(part) ? part : part.replace(pattern, `{${name}}`),
+    // Skip literal braces and what an earlier pattern already replaced.
+    template = template.replace(/\{\{\w+\}\}|\{\{|\}\}|\{\w+\}|[^{}]+|[{}]/g, (part) =>
+      /^[{}]/.test(part) ? part : part.replace(pattern, `{${name}}`),
     );
   }
   const seen = {};
-  return template.replace(/\{(url|text|path|version|date|commit|number)\}/g, (_, name) => {
+  return template.replace(/\{\{|\}\}|\{(url|text|path|version|date|commit|number)\}/g, (whole, name) => {
+    if (name === undefined) return whole;
     seen[name] = (seen[name] ?? 0) + 1;
     return seen[name] === 1 ? `{${name}}` : `{${name}${seen[name]}}`;
   });
 }
 
-/** Names of the placeholders in a template. */
-export function variablesOf(template) {
-  return [...new Set([...template.matchAll(/\{([a-z]+\d*)\}/g)].map((match) => match[1]))];
+/** Replaces the changing parts with {placeholders}: "review PR 12" → "review PR {number}" */
+export function toTemplate(text) {
+  return makeTemplate(text, true);
 }
 
-/** Fills placeholders; one without a value stays visible. */
+/** Names of the placeholders in a template. Ignore escaped literal braces. */
+export function variablesOf(template) {
+  return [...new Set([...template.matchAll(/\{\{|\}\}|\{([a-z]+\d*)\}/g)]
+    .map((match) => match[1]).filter((name) => name !== undefined))];
+}
+
+/** Fills placeholders and restores literal braces; one without a value stays visible. */
 export function fillTemplate(template, values = {}) {
-  return template.replace(/\{([a-z]+\d*)\}/g, (whole, name) =>
-    Object.hasOwn(values, name) && values[name] !== undefined ? values[name] : whole,
-  );
+  return template.replace(/\{\{|\}\}|\{([a-z]+\d*)\}/g, (whole, name) => {
+    if (name === undefined) return whole[0];
+    return Object.hasOwn(values, name) && values[name] !== undefined ? values[name] : whole;
+  });
 }
 
 // Lowercasing Turkish capital İ adds a combining dot; fold it without changing dotless ı.
 const foldCase = (text) => text.normalize('NFKC').toLowerCase().replace(/i\u0307/g, 'i');
-const tokenize = (text) => text.match(/\{\w+\}|[\p{L}\p{M}\p{N}]+/gu) ?? [];
+const tokenize = (text) => text.match(/\{+\w+\}+|[\p{L}\p{M}\p{N}]+/gu) ?? [];
 const wordsOf = (text) => tokenize(foldCase(text));
 
 /** Two prompts with the same key are the same habit. Empty when the prompt is too short to be one. */
 export function keyOf(text) {
-  const literal = literalKeyOf(text);
-  return literal && (meaningOf(foldCase(toTemplate(text)), FILLER) ?? literal);
+  return keyForTemplate(toTemplate(text));
+}
+
+// Store operations also accept already-templated prompt text from the suggestion menu.
+export function keyOfTemplate(text) {
+  return keyForTemplate(makeTemplate(text, false));
+}
+
+function keyForTemplate(template) {
+  const literal = literalKeyForTemplate(template);
+  return literal && (meaningOf(foldCase(template), FILLER) ?? literal);
 }
 
 /** The key from the words as written, which doesn't match across languages. */
 export function literalKeyOf(text) {
+  return literalKeyForTemplate(makeTemplate(text, false));
+}
+
+function literalKeyForTemplate(template) {
   // The Turkish accusative ending depends on the number (12'yi, 15'i).
   // Ignore it only in the grouping key, keeping the displayed template intact.
-  const template = foldCase(toTemplate(text));
+  template = foldCase(template);
   const words = tokenize(template.replace(/(\{number\d*\})['’]y?[ıiuü](?![\p{L}\p{M}\p{N}_])/gu, '$1'));
   // One-word replies such as "yes" or "continue" aren't worth suggesting.
   if (words.length < 2) return '';
