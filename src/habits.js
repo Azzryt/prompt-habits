@@ -30,7 +30,7 @@ const VARIABLES = [
 
 // Words that don't change what is asked. English and Turkish.
 const FILLER = new Set([
-  'please', 'pls', 'hey', 'hi', 'ok', 'okay', 'now', 'just', 'can', 'could', 'you', 'the', 'a', 'an',
+  'please', 'pls', 'kindly', 'thanks', 'would', 'hey', 'hi', 'ok', 'okay', 'now', 'just', 'can', 'could', 'you', 'the', 'a', 'an',
   'lütfen', 'şimdi', 'tamam', 'hadi', 'knk', 'kanka', 'bi', 'bir',
 ]);
 
