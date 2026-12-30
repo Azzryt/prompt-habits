@@ -34,7 +34,7 @@ const VARIABLES = [
 const FILLER = new Set([
   'please', 'pls', 'kindly', 'thanks', 'would', 'hey', 'hi', 'ok', 'okay', 'now', 'just', 'can', 'could', 'you', 'the', 'a', 'an',
   'bitte', 'mal', 'jetzt',
-  'lütfen', 'şimdi', 'tamam', 'hadi', 'knk', 'kanka', 'bi', 'bir',
+  'lütfen', 'şimdi', 'tamam', 'hadi', 'knk', 'kanka', 'bi', 'bir', 'abi', 'abla', 'acaba', 'ya',
 ]);
 
 // Double a literal brace, so it cannot be mistaken for an inferred argument.
