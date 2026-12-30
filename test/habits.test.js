@@ -279,3 +279,19 @@ test('additional file names are grouped as a single habit', () => {
   assert.equal(habit.uses, 3);
   assert.equal(fillTemplate(habit.text, { path: 'main.dart' }), 'explain main.dart');
 });
+
+test('saved suggestions take precedence and do not duplicate an equivalent history habit', () => {
+  const habits = findHabits([
+    { text: 'review PR 1', time: 1 },
+    { text: 'review PR 2', time: 2 },
+    { text: 'review PR 3', time: 3 },
+  ], { now: 3 });
+  const saved = ['review PR {number}', 'write release notes', 'write release notes'];
+  assert.deepEqual(suggest(habits, { saved }).map(({ text, reason }) => ({ text, reason })), [
+    { text: 'review PR {number}', reason: 'saved' },
+    { text: 'write release notes', reason: 'saved' },
+  ]);
+  assert.equal(suggest(habits, { saved, limit: 1 }).length, 1);
+  assert.deepEqual(suggest(habits, { saved, draft: 'release' }).map(({ text }) => text), ['write release notes']);
+  assert.deepEqual(suggest(habits, { saved, after: 'review PR 4' }).map(({ text }) => text), ['write release notes']);
+});

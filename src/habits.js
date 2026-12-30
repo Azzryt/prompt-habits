@@ -172,21 +172,26 @@ function relatedProjects(a, b) {
 /**
  * Picks the habits that fit the moment.
  * @param {ReturnType<typeof findHabits>} habits
- * @param {{ draft?: string, after?: string, project?: string, limit?: number }} [context]
+ * @param {{ draft?: string, after?: string, project?: string, limit?: number, saved?: readonly string[] }} [context]
  */
-export function suggest(habits, { draft = '', after = '', project, limit = 5 } = {}) {
+export function suggest(habits, { draft = '', after = '', project, limit = 5, saved = [] } = {}) {
   const typed = wordsOf(draft).filter((word) => !FILLER.has(word));
   const previous = after ? keyOf(after) : '';
   const usesOf = new Map(habits.map((habit) => [habit.id, habit.uses]));
+  const matchesDraft = (wording) => {
+    const words = wordsOf(wording);
+    return typed.every((part) => words.some((word) => word.startsWith(part)));
+  };
+  const savedTexts = [...new Set(saved)].filter((text) =>
+    matchesDraft(text) && text !== after && (!previous || keyOfTemplate(text) !== previous),
+  );
+  const savedKeys = new Set(savedTexts.map(keyOfTemplate).filter(Boolean));
 
-  return habits
-    .filter((habit) => habit.id !== previous)
+  const found = habits
+    .filter((habit) => habit.id !== previous && !savedKeys.has(habit.id))
     .flatMap((habit) => {
       // Complete a draft in the wording, and so the language, that it was started in.
-      const text = (habit.wordings ?? [habit.text]).find((wording) => {
-        const words = wordsOf(wording);
-        return typed.every((part) => words.some((word) => word.startsWith(part)));
-      });
+      const text = (habit.wordings ?? [habit.text]).find(matchesDraft);
       return text === undefined ? [] : [{ habit, text }];
     })
     .map(({ habit, text }) => {
@@ -207,6 +212,13 @@ export function suggest(habits, { draft = '', after = '', project, limit = 5 } =
             : `used ${formatUses(habit.uses)}`,
       };
     })
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
+    .filter((entry) => !savedTexts.includes(entry.text))
+    .sort((a, b) => b.score - a.score);
+
+  // Explicitly saved prompts take precedence, but don't invent history uses for them.
+  const savedScore = (found[0]?.score ?? 0) + 1;
+  return [
+    ...savedTexts.map((text) => ({ text, uses: 0, score: savedScore, reason: 'saved' })),
+    ...found,
+  ].slice(0, limit);
 }

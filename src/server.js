@@ -73,7 +73,8 @@ export async function createServer({
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ draft, after, limit }) => {
-      const found = suggest(await habits(), { draft, after, project, limit });
+      const saved = store.saved.filter(({ text }) => !store.isHidden(text)).map(({ text }) => text);
+      const found = suggest(await habits(), { draft, after, project, limit, saved });
       if (!found.length) {
         return reply(`No repeated prompts found yet. A prompt counts after being used ${formatUses(minUses)}.`);
       }

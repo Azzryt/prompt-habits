@@ -49,7 +49,7 @@ Then ask "what do I usually ask next?", or pick a command from your client's pro
 | `save_prompt` | Saves a prompt as a command. `{placeholders}` become arguments; double braces preserve literal braces. If the name was in use, the reply shows the prompt it replaced. |
 | `hide_prompt` | Stops suggesting a prompt. |
 
-New habits show up in `suggest_prompts` right away, and in the command menu when the server restarts.
+New habits show up in `suggest_prompts` right away, and in the command menu when the server restarts. Saved prompts also appear in MCP and command-line suggestions, with the reason `saved`, even before they have been used repeatedly.
 
 ## Command line
 

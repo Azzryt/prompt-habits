@@ -50,7 +50,8 @@ async function main() {
   if (!Number.isInteger(limit) || limit < 1) throw new Error('--limit must be a whole number above 0');
   const store = await openStore();
   const habits = findHabits(await loadHistory(), { minUses }).filter((habit) => !store.isHidden(habit.text));
-  const found = suggest(habits, { draft: positionals.join(' '), after: values.after, project: process.cwd(), limit });
+  const saved = store.saved.filter(({ text }) => !store.isHidden(text)).map(({ text }) => text);
+  const found = suggest(habits, { draft: positionals.join(' '), after: values.after, project: process.cwd(), limit, saved });
 
   if (values.json) return console.log(JSON.stringify(found, null, 2));
   if (!found.length) {
