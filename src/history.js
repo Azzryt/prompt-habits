@@ -1,6 +1,7 @@
+import { existsSync } from 'node:fs';
 import { open, readFile, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /**
  * @typedef {object} Entry
@@ -24,7 +25,11 @@ const SECRET = new RegExp(
     /\b[a-z][a-z\d+.-]*:\/\/[^\s/:@]*:[^\s/@]+@/,
     // The digit keeps "bearer authentication-middleware" out.
     /\bbearer\s+(?=\S*\d)[\w.~+/=-]{16,}/,
-    /\b[\w-]*(?:password|passwd|secret|token|api[_ -]?key|şifre|parola)[\w-]*\s*[:=]\s*\S+/
+    /\bSG\.[\w-]{16,}\.[\w-]{16,}/,
+    /\bwhsec_[\w-]{16,}/,
+    /\bGOCSPX-[\w-]{16,}/,
+    /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9]+/,
+    /\b[\w-]*(?:password|passwd|secret|token|api[_ -]?key|şifre|parola)[\w-]*\s*[:=]\s*\S+/,
   ]
     .map((pattern) => pattern.source)
     .join('|'),
@@ -78,6 +83,95 @@ export function parseGeminiHistory(content) {
   return entries;
 }
 
+/** Reads Aider's plain-text `.aider.input.history`: `# timestamp` before each prompt, one `+` per line. */
+export function parseAiderHistory(content, project) {
+  const entries = [];
+  let time = NaN;
+  let lines = [];
+  const add = () => {
+    if (lines.length) {
+      const kept = keep({ text: lines.join('\n'), time, project });
+      if (kept) entries.push(kept);
+    }
+    lines = [];
+  };
+  for (const line of content.split('\n')) {
+    if (line.startsWith('+')) {
+      lines.push(line.slice(1));
+      continue;
+    }
+    add();
+    if (line.startsWith('# ')) time = Date.parse(line.slice(2).trim().replace(' ', 'T'));
+  }
+  add();
+  return entries;
+}
+
+// Aider writes its history at the root of the Git project the tool runs in.
+function findGitRoot(start) {
+  let directory = start;
+  while (directory) {
+    if (existsSync(join(directory, '.git'))) return directory;
+    const parent = dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  return undefined;
+}
+
+const SESSIONS = Symbol('codex sessions');
+const SESSION_CHUNK = 64 * 1024;
+
+// Codex writes a session's working folder at the start of its rollout file under sessions/.
+async function sessionCwd(files, root, id) {
+  const relative = files.find((name) => name.includes(id));
+  if (!relative) return undefined;
+  const handle = await open(join(root, relative), 'r');
+  try {
+    const buffer = Buffer.alloc(SESSION_CHUNK);
+    const { bytesRead } = await handle.read(buffer, 0, SESSION_CHUNK, 0);
+    for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const event = JSON.parse(line);
+        if (event?.type === 'session_meta' && typeof event.payload?.cwd === 'string') return event.payload.cwd;
+      } catch {
+        // The last line of the chunk can be cut in half; the session record comes first.
+      }
+    }
+    return undefined;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Working folder of each Codex session, looked up only for sessions in the history. */
+async function codexProjects(directory, ids, cache) {
+  let projects = cache?.get(SESSIONS);
+  if (!projects) {
+    projects = new Map();
+    cache?.set(SESSIONS, projects);
+  }
+  const missing = [...new Set(ids)].filter((id) => typeof id === 'string' && !projects.has(id));
+  if (!missing.length) return projects;
+  const root = join(directory, 'sessions');
+  let files;
+  try {
+    files = await readdir(root, { recursive: true });
+  } catch {
+    return projects; // no sessions folder: prompts keep no project
+  }
+  await Promise.all(missing.map(async (id) => {
+    try {
+      const cwd = await sessionCwd(files, root, id);
+      if (cwd !== undefined) projects.set(id, cwd);
+    } catch {
+      // An unreadable session file only costs the project boost.
+    }
+  }));
+  return projects;
+}
+
 // Include the file's identity and change time so a replacement with the same
 // size and modification time isn't mistaken for the previous file.
 const stamp = ({ dev, ino, size, mtimeMs, ctimeMs }) => [dev, ino, size, mtimeMs, ctimeMs].join(':');
@@ -118,6 +212,11 @@ const SOURCES = [
       parse: (content) => parseHistory(content, (line) => ({
         text: line.text, time: line.ts * 1000, session: line.session_id,
       })),
+      complete: async (entries, cache) => {
+        if (!entries.some((entry) => entry.session)) return entries;
+        const projects = await codexProjects(directory, entries.map((entry) => entry.session).filter(Boolean), cache);
+        return entries.map((entry) => (projects.has(entry.session) ? { ...entry, project: projects.get(entry.session) } : entry));
+      },
     }],
   },
   {
@@ -134,6 +233,17 @@ const SOURCES = [
       return names.map((name) => ({ file: join(tmp, name, 'logs.json'), parse: parseGeminiHistory }));
     },
   },
+  {
+    // Aider keeps one plain-text file at the root of the project.
+    files: (directory, project) => {
+      const root = project && findGitRoot(project);
+      if (!root) return [];
+      return [{
+        file: join(root, '.aider.input.history'),
+        parse: (content) => parseAiderHistory(content, root),
+      }];
+    },
+  },
 ];
 
 /** One cache per running server, containing only parsed and filtered entries. */
@@ -147,22 +257,25 @@ export function loadHistory(options) {
   return readHistories(options);
 }
 
-async function readHistories({ home } = {}, cache) {
+async function readHistories({ home, project } = {}, cache) {
   // An explicit home keeps callers isolated from the machine's configured directories.
   const base = home ?? homedir();
+  // Aider's history belongs to the project the tool runs in, not to the home directory.
+  const current = project ?? (home === undefined ? process.cwd() : undefined);
   const lists = await Promise.all(
     SOURCES.map(async (source) => {
       const configured = source.env && home === undefined ? process.env[source.env] : undefined;
       const directory = configured || (source.directory ? join(base, source.directory) : undefined);
       let targets;
       try {
-        targets = await source.files(directory);
+        targets = await source.files(directory, current);
       } catch {
         targets = [];
       }
-      return Promise.all(targets.map(async ({ file, parse }) => {
+      return Promise.all(targets.map(async ({ file, parse, complete }) => {
         try {
-          return cache ? await readCached(file, parse, cache) : parse(await readFile(file, 'utf8'));
+          const entries = cache ? await readCached(file, parse, cache) : parse(await readFile(file, 'utf8'));
+          return complete ? await complete(entries, cache) : entries;
         } catch (error) {
           cache?.delete(file);
           // On stderr, because stdout carries the MCP messages.

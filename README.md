@@ -7,7 +7,7 @@ Finds the prompts you keep repeating and suggests them inside your LLM app. It w
 - **Your repeated prompts become commands.** Ask for "review PR 12", "review PR 15" and "review PR 31", and you get a `review-pr-number` command that asks for the number.
 - **It knows what you usually ask next.** If you tend to say "commit and push" after "run the tests", it suggests that.
 - **It works across English and Turkish.** "run the tests" one day and "testleri çalıştır" the next count as one habit.
-- **There is nothing to set up.** It reads the history that Claude Code, Codex and Gemini CLI already keep on your computer.
+- **There is nothing to set up.** It reads the history that Claude Code, Codex, Gemini CLI and Aider already keep on your computer.
 
 ## Install
 
@@ -106,13 +106,13 @@ suggest(habits, { draft: 'ru', after: 'fix the login bug', project: 'web', limit
 - Prompts are the same habit if they match after ignoring case, punctuation, plural *s*, filler words such as *please*, and the parts that change (numbers, paths, URLs, quoted text). Rewordings such as "run tests" and "check that the tests pass" are not joined.
 - A prompt counts after three uses by default. `--min-uses` accepts a positive whole number. One-word replies are ignored.
 - English and Turkish prompts are joined with a [small built-in word list](src/languages.js) of common coding requests, so nothing is sent anywhere. Listed synonyms, such as *bug* and *error*, are joined too. A prompt with more than one word that isn't on the list, apart from filler, is only matched within its own language.
-- Recent uses count more: a use loses half its weight every 30 days. Prompts used in the current project, or after the prompt you just sent, move up.
+- Recent uses count more: a use loses half its weight every 30 days. Prompts used in the current project, or after the prompt you just sent, move up. For Codex, the project is the working folder at the start of the session file under `~/.codex/sessions`; only that start is read, and only for sessions that appear in `history.jsonl`.
 
 No model is involved, so the same history always gives the same suggestions.
 
 ## Privacy
 
-- It makes no network requests. It reads `history.jsonl` from `~/.claude` and `~/.codex`, and `logs.json` from `~/.gemini/tmp` for Gemini CLI, by default. Set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` to use a different folder for that app.
+- It makes no network requests. It reads `history.jsonl` from `~/.claude` and `~/.codex`, `logs.json` from `~/.gemini/tmp` for Gemini CLI, and `.aider.input.history` from the current project for Aider, by default. Set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` to use a different folder for that app.
 - History is never copied. Only prompts you save or hide are written to `~/.prompt-habits/store.json`.
 - The MCP client sees the suggestions, and may send them to its model like any other tool result.
 - Prompts that contain something shaped like an API key, token or password are skipped. This can't catch every secret.

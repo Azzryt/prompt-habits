@@ -18,6 +18,8 @@ export interface Habit {
   lastUsed: number;
   strength: number;
   projects: Map<string, number>;
+  /** Latest distinct values seen for each placeholder, newest first. */
+  values: Record<string, string[]>;
   after: Map<string, number>;
 }
 

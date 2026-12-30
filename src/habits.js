@@ -25,16 +25,19 @@ const VARIABLES = [
   // Match whole versions before numbers, but leave four-part addresses alone.
   ['version', /(?<![\p{L}\p{N}]|\d\.)\d+\.\d+\.\d+(?![\p{L}\p{N}]|\.\d)/gu],
   ['date', /(?<![\p{L}\p{N}])\d{4}-\d{2}-\d{2}(?![\p{L}\p{N}])/gu],
+  // Clock times, with one or two hour digits. A colon after a word stays notation.
+  ['time', /(?<![\p{L}\p{N}:])(?:[01]?\d|2[0-3]):[0-5]\d(?![\p{L}\p{N}:])/gu],
   // A Git object name is 7–40 hex characters, with at least one digit and one letter a–f.
   ['commit', /(?<![\p{L}\p{M}\p{N}_])(?=[a-fA-F0-9]{0,39}\d)(?=[a-fA-F0-9]*[a-fA-F])[a-fA-F0-9]{7,40}(?![\p{L}\p{M}\p{N}_])/gu],
-  ['number', /(?<![\p{L}\p{N}])\d+(?![\p{L}\p{N}])/gu],
+  // Decimals and comma-grouped thousands count as one number.
+  ['number', /(?<![\p{L}\p{N}])(?:\d{1,3}(?:,\d{3})+(?:\.\d+(?!\.\d))?|(?<!\d\.)\d+\.\d+(?!\.\d)|\d+)(?![\p{L}\p{N}])/gu],
 ];
 
 // Words that don't change what is asked. English, German and Turkish.
 const FILLER = new Set([
-  'please', 'pls', 'hey', 'hi', 'ok', 'okay', 'now', 'just', 'can', 'could', 'you', 'the', 'a', 'an',
+  'please', 'pls', 'kindly', 'thanks', 'would', 'hey', 'hi', 'ok', 'okay', 'now', 'just', 'can', 'could', 'you', 'the', 'a', 'an',
   'bitte', 'mal', 'jetzt',
-  'lütfen', 'şimdi', 'tamam', 'hadi', 'knk', 'kanka', 'bi', 'bir',
+  'lütfen', 'şimdi', 'tamam', 'hadi', 'knk', 'kanka', 'bi', 'bir', 'abi', 'abla', 'acaba', 'ya',
 ]);
 
 // Double a literal brace, so it cannot be mistaken for an inferred argument.
@@ -50,7 +53,7 @@ function makeTemplate(text, escapeBraces) {
     );
   }
   const seen = {};
-  return template.replace(/\{\{|\}\}|\{(url|text|path|ip|version|date|commit|number)\}/g, (whole, name) => {
+  return template.replace(/\{\{|\}\}|\{(url|text|path|ip|version|date|time|commit|number)\}/g, (whole, name) => {
     if (name === undefined) return whole;
     seen[name] = (seen[name] ?? 0) + 1;
     return seen[name] === 1 ? `{${name}}` : `{${name}${seen[name]}}`;
@@ -60,6 +63,34 @@ function makeTemplate(text, escapeBraces) {
 /** Replaces the changing parts with {placeholders}: "review PR 12" → "review PR {number}" */
 export function toTemplate(text) {
   return makeTemplate(text, true);
+}
+
+/** The values that filled each placeholder in `text`, for a template made by toTemplate. */
+function templateValues(text, template) {
+  const names = [];
+  let pattern = '';
+  for (let i = 0; i < template.length;) {
+    if (template.startsWith('{{', i)) {
+      pattern += '\\{';
+      i += 2;
+    } else if (template.startsWith('}}', i)) {
+      pattern += '\\}';
+      i += 2;
+    } else {
+      const placeholder = /^\{([a-z]+\d*)\}/.exec(template.slice(i));
+      if (placeholder) {
+        pattern += '([\\s\\S]*?)';
+        names.push(placeholder[1]);
+        i += placeholder[0].length;
+      } else {
+        pattern += '\\^$.*+?()[]{}|'.includes(template[i]) ? '\\' + template[i] : template[i];
+        i += 1;
+      }
+    }
+  }
+  const match = new RegExp(`^${pattern}$`).exec(text);
+  if (!match) return {};
+  return Object.fromEntries(names.map((name, index) => [name, match[index + 1]]));
 }
 
 /** Names of the placeholders in a template. Ignore escaped literal braces. */
@@ -137,14 +168,20 @@ export function findHabits(entries, { minUses = DEFAULT_MIN_USES, now = Date.now
 
     let group = groups.get(id);
     if (!group) {
-      group = { templates: new Map(), projects: new Map(), after: new Map(), uses: 0, lastUsed: 0, strength: 0 };
+      group = { templates: new Map(), values: new Map(), projects: new Map(), after: new Map(), uses: 0, lastUsed: 0, strength: 0 };
       groups.set(id, group);
     }
     group.uses += 1;
     group.lastUsed = entry.time;
     // A use counts half as much after a month.
     group.strength += 0.5 ** (Math.max(0, now - entry.time) / HALF_LIFE);
-    increment(group.templates, toTemplate(entry.text));
+    const template = toTemplate(entry.text);
+    increment(group.templates, template);
+    for (const [name, value] of Object.entries(templateValues(entry.text, template))) {
+      let latest = group.values.get(name);
+      if (!latest) group.values.set(name, (latest = new Map()));
+      latest.set(value, entry.time);
+    }
     if (entry.project) increment(group.projects, entry.project);
     if (previous?.id && previous.id !== id && entry.time - previous.time <= SAME_SITTING) {
       increment(group.after, previous.id);
@@ -153,7 +190,16 @@ export function findHabits(entries, { minUses = DEFAULT_MIN_USES, now = Date.now
 
   return [...groups]
     .filter(([, group]) => group.uses >= minUses)
-    .map(([id, { templates, ...group }]) => ({ id, ...describe(templates), ...group }))
+    .map(([id, { templates, values, ...group }]) => ({
+      id,
+      ...describe(templates),
+      // The latest distinct values for each placeholder of this habit, newest first.
+      values: Object.fromEntries([...values].map(([name, latest]) => [
+        name,
+        [...latest].sort((a, b) => b[1] - a[1]).map(([value]) => value).slice(0, 50),
+      ])),
+      ...group,
+    }))
     .sort((a, b) => b.strength - a.strength);
 }
 
