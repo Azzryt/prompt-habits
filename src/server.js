@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { DEFAULT_MIN_USES, fillTemplate, findHabits, formatUses, keyOf, suggest, variablesOf } from './habits.js';
-import { loadHistory } from './history.js';
+import { createHistoryLoader } from './history.js';
 import { toName } from './names.js';
 import { openStore } from './store.js';
 
@@ -9,13 +9,14 @@ const MAX_COMMANDS = 20;
 
 const reply = (text) => ({ content: [{ type: 'text', text }] });
 
-/** Builds the MCP server. Reads history again on every suggestion, so new prompts count right away. */
+/** Builds the MCP server. Checks for history changes on every suggestion, so new prompts count right away. */
 export async function createServer({
   home, storePath, project = process.cwd(), version = '0.0.0', minUses = DEFAULT_MIN_USES,
 } = {}) {
   const store = await openStore(storePath);
+  const loadHistory = createHistoryLoader({ home });
   const habits = async () =>
-    findHabits(await loadHistory({ home }), { minUses }).filter((habit) => !store.isHidden(habit.text));
+    findHabits(await loadHistory(), { minUses }).filter((habit) => !store.isHidden(habit.text));
 
   const server = new McpServer(
     { name: 'prompt-habits', version },

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -77,4 +77,57 @@ test('says nothing about a history file that does not exist', async (t) => {
 
   assert.deepEqual(await loadHistory({ home }), []);
   assert.equal(warn.mock.callCount(), 0);
+});
+
+
+test('reuses parsed entries only while the history file is unchanged', async (t) => {
+  const { createHistoryLoader } = await import('../src/history.js');
+  const home = await mkdtemp(join(tmpdir(), 'prompt-habits-cache-'));
+  t.after(() => rm(home, { recursive: true }));
+  await mkdir(join(home, '.claude'));
+  await mkdir(join(home, '.codex'));
+  const claude = join(home, '.claude', 'history.jsonl');
+  const codex = join(home, '.codex', 'history.jsonl');
+  const line = (display) => JSON.stringify({ display, timestamp: 1000 }) + '\n';
+  await writeFile(claude, line('review the tests') + line('deploy with token=abc123secret'));
+  await writeFile(codex, JSON.stringify({ text: 'run the tests', ts: 1 }));
+  const load = createHistoryLoader({ home });
+
+  const first = await load();
+  const second = await load();
+  assert.deepEqual(second.map((entry) => entry.text), ['review the tests', 'run the tests']);
+  assert.equal(second[0], first[0]);
+  assert.equal(second[1], first[1]);
+
+  await appendFile(claude, line('check formatting'));
+  const appended = await load();
+  assert.deepEqual(appended.map((entry) => entry.text), ['review the tests', 'check formatting', 'run the tests']);
+  assert.notEqual(appended[0], first[0]);
+  assert.equal(appended[2], first[1]);
+
+  const oldTime = new Date('2020-01-01');
+  await writeFile(claude, line('review the tests'));
+  await utimes(claude, oldTime, oldTime);
+  const beforeReplacement = await load();
+  const replacement = join(home, '.claude', 'replacement');
+  // Same byte length and modification time, but a different file.
+  await writeFile(replacement, line('review the files'));
+  await utimes(replacement, oldTime, oldTime);
+  await rename(replacement, claude);
+  const replaced = await load();
+  assert.equal(replaced[0].text, 'review the files');
+  assert.notEqual(replaced[0], beforeReplacement[0]);
+
+  await rm(claude);
+  assert.deepEqual((await load()).map((entry) => entry.text), ['run the tests']);
+  await mkdir(claude);
+  const warn = t.mock.method(console, 'error', () => {});
+  assert.deepEqual((await load()).map((entry) => entry.text), ['run the tests']);
+  assert.equal(warn.mock.callCount(), 1);
+  await rm(claude, { recursive: true });
+  await writeFile(claude, line('review the files'));
+  const recreated = await load();
+  assert.equal(recreated[0].text, 'review the files');
+  assert.notEqual(recreated[0], replaced[0]);
+  assert.equal(recreated[1], first[1]);
 });

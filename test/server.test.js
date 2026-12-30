@@ -171,3 +171,26 @@ test('command line completes drafts starting with mcp instead of starting the se
   });
   assert.equal(JSON.parse(stdout)[0].text, 'mcp server setup guide');
 });
+
+
+test('suggestions refresh as a history file is edited or removed without restarting MCP', async (t) => {
+  const liveHome = await mkdtemp(join(tmpdir(), 'prompt-habits-live-'));
+  t.after(() => rm(liveHome, { recursive: true }));
+  await mkdir(join(liveHome, '.claude'));
+  const path = join(liveHome, '.claude', 'history.jsonl');
+  const history = (display) => Array.from({ length: 3 }, (_, i) =>
+    JSON.stringify({ display, timestamp: Date.now() - i * 1000 })).join('\n');
+  await writeFile(path, history('review the tests'));
+  const client = new Client({ name: 'test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [CLI, 'mcp'], env: { ...env, HOME: liveHome, USERPROFILE: liveHome },
+  }));
+  t.after(() => client.close());
+
+  assert.match(await call(client, 'suggest_prompts'), /review the tests/);
+  await writeFile(path, history('check formatting'));
+  assert.match(await call(client, 'suggest_prompts'), /check formatting/);
+  assert.doesNotMatch(await call(client, 'suggest_prompts'), /review the tests/);
+  await rm(path);
+  assert.match(await call(client, 'suggest_prompts'), /No repeated prompts/);
+});

@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -67,8 +67,39 @@ export function parseHistory(content, read) {
   return entries;
 }
 
+// Include the file's identity and change time so a replacement with the same
+// size and modification time isn't mistaken for the previous file.
+const stamp = ({ dev, ino, size, mtimeMs, ctimeMs }) => [dev, ino, size, mtimeMs, ctimeMs].join(':');
+
+async function readCached(file, read, cache) {
+  // Open even on a cache hit: a file that is no longer readable must be skipped.
+  const handle = await open(file, 'r');
+  try {
+    const before = stamp(await handle.stat());
+    const previous = cache.get(read);
+    if (previous?.file === file && previous.stamp === before) return previous.entries;
+    cache.delete(read);
+    const entries = parseHistory(await handle.readFile('utf8'), read);
+    // Don't cache a read from a history being written at the same time.
+    if (stamp(await handle.stat()) === before) cache.set(read, { file, stamp: before, entries });
+    return entries;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** One cache per running server, containing only parsed and filtered entries. */
+export function createHistoryLoader(options) {
+  const cache = new Map();
+  return () => readHistories(options, cache);
+}
+
 /** Reads every history file that exists on this computer. One that can't be read is skipped with a warning. */
-export async function loadHistory({ home } = {}) {
+export function loadHistory(options) {
+  return readHistories(options);
+}
+
+async function readHistories({ home } = {}, cache) {
   // An explicit home keeps callers isolated from the machine's configured directories.
   const base = home ?? homedir();
   const lists = await Promise.all(
@@ -76,8 +107,9 @@ export async function loadHistory({ home } = {}) {
       const configured = home === undefined ? process.env[env] : undefined;
       const file = join(configured || join(base, directory), 'history.jsonl');
       try {
-        return parseHistory(await readFile(file, 'utf8'), read);
+        return cache ? await readCached(file, read, cache) : parseHistory(await readFile(file, 'utf8'), read);
       } catch (error) {
+        cache?.delete(read);
         // On stderr, because stdout carries the MCP messages.
         if (error.code !== 'ENOENT') console.error(`prompt-habits: skipped ${file} (${error.message})`);
         return [];
