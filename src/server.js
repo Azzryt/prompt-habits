@@ -14,7 +14,7 @@ export async function createServer({
   home, storePath, project = process.cwd(), version = '0.0.0', minUses = DEFAULT_MIN_USES,
 } = {}) {
   const store = await openStore(storePath);
-  const loadHistory = createHistoryLoader({ home });
+  const loadHistory = createHistoryLoader({ home, project: home === undefined ? project : undefined });
   const habits = async () =>
     findHabits(await loadHistory(), { minUses }).filter((habit) => !store.isHidden(habit.text));
 

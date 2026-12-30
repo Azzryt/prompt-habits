@@ -1,6 +1,7 @@
+import { existsSync } from 'node:fs';
 import { open, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /**
  * @typedef {object} Entry
@@ -9,19 +10,6 @@ import { join } from 'node:path';
  * @property {string} [project]
  * @property {string} [session]
  */
-
-const SOURCES = [
-  {
-    env: 'CLAUDE_CONFIG_DIR',
-    directory: '.claude',
-    read: (line) => ({ text: line.display, time: line.timestamp, project: line.project, session: line.sessionId }),
-  },
-  {
-    env: 'CODEX_HOME',
-    directory: '.codex',
-    read: (line) => ({ text: line.text, time: line.ts * 1000, session: line.session_id }),
-  },
-];
 
 // Common shapes of credentials. A prompt containing one is never read into memory for suggestions.
 const SECRET = new RegExp(
@@ -47,7 +35,16 @@ const SECRET = new RegExp(
 // What Claude Code leaves in place of pasted content: [Pasted text #1 +20 lines], [Image #2]
 const ATTACHMENT = /\[(?:Pasted text|Image|\.\.\.Truncated text) #\d+[^\]]*\]/g;
 
-/** Turns history lines into entries, skipping commands, secrets and lines it can't read. */
+// The filters every history shares: real text, no slash or shell commands, no credentials.
+function keep({ text, time, ...rest }) {
+  if (typeof text !== 'string' || !Number.isFinite(time)) return undefined;
+  const cleaned = text.replace(ATTACHMENT, ' ').trim();
+  // Slash commands and ! shell commands are already one keystroke away.
+  if (!cleaned || /^[/!]/.test(cleaned) || SECRET.test(cleaned)) return undefined;
+  return { ...rest, text: cleaned, time };
+}
+
+/** Turns JSON-lines history into entries, skipping commands, secrets and lines it can't read. */
 export function parseHistory(content, read) {
   const entries = [];
   for (const line of content.split('\n')) {
@@ -58,35 +55,102 @@ export function parseHistory(content, read) {
     } catch {
       continue;
     }
-    if (typeof entry.text !== 'string' || !Number.isFinite(entry.time)) continue;
-    const text = entry.text.replace(ATTACHMENT, ' ').trim();
-    // Slash commands and ! shell commands are already one keystroke away.
-    if (!text || /^[/!]/.test(text) || SECRET.test(text)) continue;
-    entries.push({ ...entry, text });
+    const kept = keep(entry);
+    if (kept) entries.push(kept);
   }
   return entries;
+}
+
+/** Reads Aider's plain-text `.aider.input.history`: `# timestamp` before each prompt, one `+` per line. */
+export function parseAiderHistory(content, project) {
+  const entries = [];
+  let time = NaN;
+  let lines = [];
+  const add = () => {
+    if (lines.length) {
+      const kept = keep({ text: lines.join('\n'), time, project });
+      if (kept) entries.push(kept);
+    }
+    lines = [];
+  };
+  for (const line of content.split('\n')) {
+    if (line.startsWith('+')) {
+      lines.push(line.slice(1));
+      continue;
+    }
+    add();
+    if (line.startsWith('# ')) time = Date.parse(line.slice(2).trim().replace(' ', 'T'));
+  }
+  add();
+  return entries;
+}
+
+// Aider writes its history at the root of the Git project the tool runs in.
+function findGitRoot(start) {
+  let directory = start;
+  while (directory) {
+    if (existsSync(join(directory, '.git'))) return directory;
+    const parent = dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  return undefined;
 }
 
 // Include the file's identity and change time so a replacement with the same
 // size and modification time isn't mistaken for the previous file.
 const stamp = ({ dev, ino, size, mtimeMs, ctimeMs }) => [dev, ino, size, mtimeMs, ctimeMs].join(':');
 
-async function readCached(file, read, cache) {
+async function readCached(file, parse, cache) {
   // Open even on a cache hit: a file that is no longer readable must be skipped.
   const handle = await open(file, 'r');
   try {
     const before = stamp(await handle.stat());
-    const previous = cache.get(read);
-    if (previous?.file === file && previous.stamp === before) return previous.entries;
-    cache.delete(read);
-    const entries = parseHistory(await handle.readFile('utf8'), read);
+    const previous = cache.get(file);
+    if (previous?.stamp === before) return previous.entries;
+    cache.delete(file);
+    const entries = parse(await handle.readFile('utf8'));
     // Don't cache a read from a history being written at the same time.
-    if (stamp(await handle.stat()) === before) cache.set(read, { file, stamp: before, entries });
+    if (stamp(await handle.stat()) === before) cache.set(file, { stamp: before, entries });
     return entries;
   } finally {
     await handle.close();
   }
 }
+
+const SOURCES = [
+  {
+    env: 'CLAUDE_CONFIG_DIR',
+    directory: '.claude',
+    files: (directory) => [{
+      file: join(directory, 'history.jsonl'),
+      parse: (content) => parseHistory(content, (line) => ({
+        text: line.display, time: line.timestamp, project: line.project, session: line.sessionId,
+      })),
+    }],
+  },
+  {
+    env: 'CODEX_HOME',
+    directory: '.codex',
+    files: (directory) => [{
+      file: join(directory, 'history.jsonl'),
+      parse: (content) => parseHistory(content, (line) => ({
+        text: line.text, time: line.ts * 1000, session: line.session_id,
+      })),
+    }],
+  },
+  {
+    // Aider keeps one plain-text file at the root of the project.
+    files: (directory, project) => {
+      const root = project && findGitRoot(project);
+      if (!root) return [];
+      return [{
+        file: join(root, '.aider.input.history'),
+        parse: (content) => parseAiderHistory(content, root),
+      }];
+    },
+  },
+];
 
 /** One cache per running server, containing only parsed and filtered entries. */
 export function createHistoryLoader(options) {
@@ -99,22 +163,32 @@ export function loadHistory(options) {
   return readHistories(options);
 }
 
-async function readHistories({ home } = {}, cache) {
+async function readHistories({ home, project } = {}, cache) {
   // An explicit home keeps callers isolated from the machine's configured directories.
   const base = home ?? homedir();
+  // Aider's history belongs to the project the tool runs in, not to the home directory.
+  const current = project ?? (home === undefined ? process.cwd() : undefined);
   const lists = await Promise.all(
-    SOURCES.map(async ({ env, directory, read }) => {
-      const configured = home === undefined ? process.env[env] : undefined;
-      const file = join(configured || join(base, directory), 'history.jsonl');
+    SOURCES.map(async (source) => {
+      const configured = source.env && home === undefined ? process.env[source.env] : undefined;
+      const directory = configured || (source.directory ? join(base, source.directory) : undefined);
+      let targets;
       try {
-        return cache ? await readCached(file, read, cache) : parseHistory(await readFile(file, 'utf8'), read);
-      } catch (error) {
-        cache?.delete(read);
-        // On stderr, because stdout carries the MCP messages.
-        if (error.code !== 'ENOENT') console.error(`prompt-habits: skipped ${file} (${error.message})`);
-        return [];
+        targets = await source.files(directory, current);
+      } catch {
+        targets = [];
       }
+      return Promise.all(targets.map(async ({ file, parse }) => {
+        try {
+          return cache ? await readCached(file, parse, cache) : parse(await readFile(file, 'utf8'));
+        } catch (error) {
+          cache?.delete(file);
+          // On stderr, because stdout carries the MCP messages.
+          if (error.code !== 'ENOENT') console.error(`prompt-habits: skipped ${file} (${error.message})`);
+          return [];
+        }
+      }));
     }),
   );
-  return lists.flat();
+  return lists.flat(2);
 }
