@@ -25,6 +25,8 @@ const VARIABLES = [
   // Match whole versions before numbers, but leave four-part addresses alone.
   ['version', /(?<![\p{L}\p{N}]|\d\.)\d+\.\d+\.\d+(?![\p{L}\p{N}]|\.\d)/gu],
   ['date', /(?<![\p{L}\p{N}])\d{4}-\d{2}-\d{2}(?![\p{L}\p{N}])/gu],
+  // Clock times, with one or two hour digits. A colon after a word stays notation.
+  ['time', /(?<![\p{L}\p{N}:])(?:[01]?\d|2[0-3]):[0-5]\d(?![\p{L}\p{N}:])/gu],
   // A Git object name is 7–40 hex characters, with at least one digit and one letter a–f.
   ['commit', /(?<![\p{L}\p{M}\p{N}_])(?=[a-fA-F0-9]{0,39}\d)(?=[a-fA-F0-9]*[a-fA-F])[a-fA-F0-9]{7,40}(?![\p{L}\p{M}\p{N}_])/gu],
   ['number', /(?<![\p{L}\p{N}])\d+(?![\p{L}\p{N}])/gu],
@@ -50,7 +52,7 @@ function makeTemplate(text, escapeBraces) {
     );
   }
   const seen = {};
-  return template.replace(/\{\{|\}\}|\{(url|text|path|ip|version|date|commit|number)\}/g, (whole, name) => {
+  return template.replace(/\{\{|\}\}|\{(url|text|path|ip|version|date|time|commit|number)\}/g, (whole, name) => {
     if (name === undefined) return whole;
     seen[name] = (seen[name] ?? 0) + 1;
     return seen[name] === 1 ? `{${name}}` : `{${name}${seen[name]}}`;
