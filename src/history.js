@@ -1,6 +1,7 @@
+import { existsSync } from 'node:fs';
 import { open, readFile, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /**
  * @typedef {object} Entry
@@ -80,6 +81,42 @@ export function parseGeminiHistory(content) {
     if (kept) entries.push(kept);
   }
   return entries;
+}
+
+/** Reads Aider's plain-text `.aider.input.history`: `# timestamp` before each prompt, one `+` per line. */
+export function parseAiderHistory(content, project) {
+  const entries = [];
+  let time = NaN;
+  let lines = [];
+  const add = () => {
+    if (lines.length) {
+      const kept = keep({ text: lines.join('\n'), time, project });
+      if (kept) entries.push(kept);
+    }
+    lines = [];
+  };
+  for (const line of content.split('\n')) {
+    if (line.startsWith('+')) {
+      lines.push(line.slice(1));
+      continue;
+    }
+    add();
+    if (line.startsWith('# ')) time = Date.parse(line.slice(2).trim().replace(' ', 'T'));
+  }
+  add();
+  return entries;
+}
+
+// Aider writes its history at the root of the Git project the tool runs in.
+function findGitRoot(start) {
+  let directory = start;
+  while (directory) {
+    if (existsSync(join(directory, '.git'))) return directory;
+    const parent = dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  return undefined;
 }
 
 const SESSIONS = Symbol('codex sessions');
@@ -196,6 +233,17 @@ const SOURCES = [
       return names.map((name) => ({ file: join(tmp, name, 'logs.json'), parse: parseGeminiHistory }));
     },
   },
+  {
+    // Aider keeps one plain-text file at the root of the project.
+    files: (directory, project) => {
+      const root = project && findGitRoot(project);
+      if (!root) return [];
+      return [{
+        file: join(root, '.aider.input.history'),
+        parse: (content) => parseAiderHistory(content, root),
+      }];
+    },
+  },
 ];
 
 /** One cache per running server, containing only parsed and filtered entries. */
@@ -209,16 +257,18 @@ export function loadHistory(options) {
   return readHistories(options);
 }
 
-async function readHistories({ home } = {}, cache) {
+async function readHistories({ home, project } = {}, cache) {
   // An explicit home keeps callers isolated from the machine's configured directories.
   const base = home ?? homedir();
+  // Aider's history belongs to the project the tool runs in, not to the home directory.
+  const current = project ?? (home === undefined ? process.cwd() : undefined);
   const lists = await Promise.all(
     SOURCES.map(async (source) => {
       const configured = source.env && home === undefined ? process.env[source.env] : undefined;
       const directory = configured || (source.directory ? join(base, source.directory) : undefined);
       let targets;
       try {
-        targets = await source.files(directory);
+        targets = await source.files(directory, current);
       } catch {
         targets = [];
       }
