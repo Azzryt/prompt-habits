@@ -106,7 +106,7 @@ suggest(habits, { draft: 'ru', after: 'fix the login bug', project: 'web', limit
 - Prompts are the same habit if they match after ignoring case, punctuation, plural *s*, filler words such as *please*, and the parts that change (numbers, paths, URLs, quoted text). Rewordings such as "run tests" and "check that the tests pass" are not joined.
 - A prompt counts after three uses by default. `--min-uses` accepts a positive whole number. One-word replies are ignored.
 - English and Turkish prompts are joined with a [small built-in word list](src/languages.js) of common coding requests, so nothing is sent anywhere. Listed synonyms, such as *bug* and *error*, are joined too. A prompt with more than one word that isn't on the list, apart from filler, is only matched within its own language.
-- Recent uses count more: a use loses half its weight every 30 days. Prompts used in the current project, or after the prompt you just sent, move up.
+- Recent uses count more: a use loses half its weight every 30 days. Prompts used in the current project, or after the prompt you just sent, move up. For Codex, the project is the working folder at the start of the session file under `~/.codex/sessions`; only that start is read, and only for sessions that appear in `history.jsonl`.
 
 No model is involved, so the same history always gives the same suggestions.
 

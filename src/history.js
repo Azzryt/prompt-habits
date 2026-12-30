@@ -82,6 +82,59 @@ export function parseGeminiHistory(content) {
   return entries;
 }
 
+const SESSIONS = Symbol('codex sessions');
+const SESSION_CHUNK = 64 * 1024;
+
+// Codex writes a session's working folder at the start of its rollout file under sessions/.
+async function sessionCwd(files, root, id) {
+  const relative = files.find((name) => name.includes(id));
+  if (!relative) return undefined;
+  const handle = await open(join(root, relative), 'r');
+  try {
+    const buffer = Buffer.alloc(SESSION_CHUNK);
+    const { bytesRead } = await handle.read(buffer, 0, SESSION_CHUNK, 0);
+    for (const line of buffer.subarray(0, bytesRead).toString('utf8').split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const event = JSON.parse(line);
+        if (event?.type === 'session_meta' && typeof event.payload?.cwd === 'string') return event.payload.cwd;
+      } catch {
+        // The last line of the chunk can be cut in half; the session record comes first.
+      }
+    }
+    return undefined;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Working folder of each Codex session, looked up only for sessions in the history. */
+async function codexProjects(directory, ids, cache) {
+  let projects = cache?.get(SESSIONS);
+  if (!projects) {
+    projects = new Map();
+    cache?.set(SESSIONS, projects);
+  }
+  const missing = [...new Set(ids)].filter((id) => typeof id === 'string' && !projects.has(id));
+  if (!missing.length) return projects;
+  const root = join(directory, 'sessions');
+  let files;
+  try {
+    files = await readdir(root, { recursive: true });
+  } catch {
+    return projects; // no sessions folder: prompts keep no project
+  }
+  await Promise.all(missing.map(async (id) => {
+    try {
+      const cwd = await sessionCwd(files, root, id);
+      if (cwd !== undefined) projects.set(id, cwd);
+    } catch {
+      // An unreadable session file only costs the project boost.
+    }
+  }));
+  return projects;
+}
+
 // Include the file's identity and change time so a replacement with the same
 // size and modification time isn't mistaken for the previous file.
 const stamp = ({ dev, ino, size, mtimeMs, ctimeMs }) => [dev, ino, size, mtimeMs, ctimeMs].join(':');
@@ -122,6 +175,11 @@ const SOURCES = [
       parse: (content) => parseHistory(content, (line) => ({
         text: line.text, time: line.ts * 1000, session: line.session_id,
       })),
+      complete: async (entries, cache) => {
+        if (!entries.some((entry) => entry.session)) return entries;
+        const projects = await codexProjects(directory, entries.map((entry) => entry.session).filter(Boolean), cache);
+        return entries.map((entry) => (projects.has(entry.session) ? { ...entry, project: projects.get(entry.session) } : entry));
+      },
     }],
   },
   {
@@ -164,9 +222,10 @@ async function readHistories({ home } = {}, cache) {
       } catch {
         targets = [];
       }
-      return Promise.all(targets.map(async ({ file, parse }) => {
+      return Promise.all(targets.map(async ({ file, parse, complete }) => {
         try {
-          return cache ? await readCached(file, parse, cache) : parse(await readFile(file, 'utf8'));
+          const entries = cache ? await readCached(file, parse, cache) : parse(await readFile(file, 'utf8'));
+          return complete ? await complete(entries, cache) : entries;
         } catch (error) {
           cache?.delete(file);
           // On stderr, because stdout carries the MCP messages.
