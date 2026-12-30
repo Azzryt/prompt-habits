@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/server';
+import { completable, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { DEFAULT_MIN_USES, fillTemplate, findHabits, formatUses, keyOf, keyOfTemplate, suggest, variablesOf } from './habits.js';
 import { createHistoryLoader } from './history.js';
@@ -30,7 +30,7 @@ export async function createServer({
   const commands = new Map();
   const commandText = new Map();
   const taken = new Set();
-  const addCommand = (name, text, description) => {
+  const addCommand = (name, text, description, values = {}) => {
     commands.get(name)?.remove();
     commandText.set(name, text);
     const variables = variablesOf(text);
@@ -43,7 +43,15 @@ export async function createServer({
       variables.length
         ? server.registerPrompt(
             name,
-            { ...config, argsSchema: z.object(Object.fromEntries(variables.map((v) => [v, z.string()]))) },
+            {
+              ...config,
+              argsSchema: z.object(Object.fromEntries(variables.map((v) => {
+                const known = values[v] ?? [];
+                if (!known.length) return [v, z.string()];
+                return [v, completable(z.string(), (value) =>
+                  known.filter((candidate) => candidate.toLowerCase().startsWith(value.toLowerCase())))];
+              }))),
+            },
             (values) => message(values),
           )
         : server.registerPrompt(name, config, () => message()),
@@ -60,11 +68,11 @@ export async function createServer({
     const base = toName(text, new Set());
     bases.set(base, (bases.get(base) ?? 0) + 1);
   }
-  for (const { id, text, uses } of initial) {
+  for (const { id, text, uses, values } of initial) {
     // Two habits with the same base name both get a stable ending from their id.
     const base = toName(text, new Set());
     if (bases.get(base) > 1 || taken.has(base)) taken.add(base);
-    addCommand(toName(text, taken, id), text, `Used ${formatUses(uses)}: ${text}`);
+    addCommand(toName(text, taken, id), text, `Used ${formatUses(uses)}: ${text}`, values);
   }
 
   server.registerTool(

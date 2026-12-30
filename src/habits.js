@@ -65,6 +65,34 @@ export function toTemplate(text) {
   return makeTemplate(text, true);
 }
 
+/** The values that filled each placeholder in `text`, for a template made by toTemplate. */
+function templateValues(text, template) {
+  const names = [];
+  let pattern = '';
+  for (let i = 0; i < template.length;) {
+    if (template.startsWith('{{', i)) {
+      pattern += '\\{';
+      i += 2;
+    } else if (template.startsWith('}}', i)) {
+      pattern += '\\}';
+      i += 2;
+    } else {
+      const placeholder = /^\{([a-z]+\d*)\}/.exec(template.slice(i));
+      if (placeholder) {
+        pattern += '([\\s\\S]*?)';
+        names.push(placeholder[1]);
+        i += placeholder[0].length;
+      } else {
+        pattern += '\\^$.*+?()[]{}|'.includes(template[i]) ? '\\' + template[i] : template[i];
+        i += 1;
+      }
+    }
+  }
+  const match = new RegExp(`^${pattern}$`).exec(text);
+  if (!match) return {};
+  return Object.fromEntries(names.map((name, index) => [name, match[index + 1]]));
+}
+
 /** Names of the placeholders in a template. Ignore escaped literal braces. */
 export function variablesOf(template) {
   return [...new Set([...template.matchAll(/\{\{|\}\}|\{([a-z]+\d*)\}/g)]
@@ -140,14 +168,20 @@ export function findHabits(entries, { minUses = DEFAULT_MIN_USES, now = Date.now
 
     let group = groups.get(id);
     if (!group) {
-      group = { templates: new Map(), projects: new Map(), after: new Map(), uses: 0, lastUsed: 0, strength: 0 };
+      group = { templates: new Map(), values: new Map(), projects: new Map(), after: new Map(), uses: 0, lastUsed: 0, strength: 0 };
       groups.set(id, group);
     }
     group.uses += 1;
     group.lastUsed = entry.time;
     // A use counts half as much after a month.
     group.strength += 0.5 ** (Math.max(0, now - entry.time) / HALF_LIFE);
-    increment(group.templates, toTemplate(entry.text));
+    const template = toTemplate(entry.text);
+    increment(group.templates, template);
+    for (const [name, value] of Object.entries(templateValues(entry.text, template))) {
+      let latest = group.values.get(name);
+      if (!latest) group.values.set(name, (latest = new Map()));
+      latest.set(value, entry.time);
+    }
     if (entry.project) increment(group.projects, entry.project);
     if (previous?.id && previous.id !== id && entry.time - previous.time <= SAME_SITTING) {
       increment(group.after, previous.id);
@@ -156,7 +190,16 @@ export function findHabits(entries, { minUses = DEFAULT_MIN_USES, now = Date.now
 
   return [...groups]
     .filter(([, group]) => group.uses >= minUses)
-    .map(([id, { templates, ...group }]) => ({ id, ...describe(templates), ...group }))
+    .map(([id, { templates, values, ...group }]) => ({
+      id,
+      ...describe(templates),
+      // The latest distinct values for each placeholder of this habit, newest first.
+      values: Object.fromEntries([...values].map(([name, latest]) => [
+        name,
+        [...latest].sort((a, b) => b[1] - a[1]).map(([value]) => value).slice(0, 50),
+      ])),
+      ...group,
+    }))
     .sort((a, b) => b.strength - a.strength);
 }
 
