@@ -26,6 +26,7 @@ before(async () => {
   const env = { ...process.env, HOME: home, USERPROFILE: home };
   delete env.CLAUDE_CONFIG_DIR;
   delete env.CODEX_HOME;
+  delete env.GEMINI_CLI_HOME;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], env }));
   const { prompts } = await client.listPrompts();
   titles = Object.fromEntries(prompts.map(({ name, title }) => [name, title]));
