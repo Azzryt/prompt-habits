@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/server';
+import { completable, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { DEFAULT_MIN_USES, fillTemplate, findHabits, formatUses, keyOf, keyOfTemplate, suggest, variablesOf } from './habits.js';
 import { createHistoryLoader } from './history.js';
@@ -30,7 +30,7 @@ export async function createServer({
   const commands = new Map();
   const commandText = new Map();
   const taken = new Set();
-  const addCommand = (name, text, description) => {
+  const addCommand = (name, text, description, values = {}) => {
     commands.get(name)?.remove();
     commandText.set(name, text);
     const variables = variablesOf(text);
@@ -43,7 +43,15 @@ export async function createServer({
       variables.length
         ? server.registerPrompt(
             name,
-            { ...config, argsSchema: z.object(Object.fromEntries(variables.map((v) => [v, z.string()]))) },
+            {
+              ...config,
+              argsSchema: z.object(Object.fromEntries(variables.map((v) => {
+                const known = values[v] ?? [];
+                if (!known.length) return [v, z.string()];
+                return [v, completable(z.string(), (value) =>
+                  known.filter((candidate) => candidate.toLowerCase().startsWith(value.toLowerCase())))];
+              }))),
+            },
             (values) => message(values),
           )
         : server.registerPrompt(name, config, () => message()),
@@ -55,8 +63,8 @@ export async function createServer({
     addCommand(name, text, `Saved: ${text}`);
   }
   const initial = await habits();
-  for (const { text, uses } of initial.slice(0, MAX_COMMANDS)) {
-    addCommand(toName(text, taken), text, `Used ${formatUses(uses)}: ${text}`);
+  for (const { text, uses, values } of initial.slice(0, MAX_COMMANDS)) {
+    addCommand(toName(text, taken), text, `Used ${formatUses(uses)}: ${text}`, values);
   }
 
   server.registerTool(
