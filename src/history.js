@@ -24,7 +24,11 @@ const SECRET = new RegExp(
     /\b[a-z][a-z\d+.-]*:\/\/[^\s/:@]*:[^\s/@]+@/,
     // The digit keeps "bearer authentication-middleware" out.
     /\bbearer\s+(?=\S*\d)[\w.~+/=-]{16,}/,
-    /\b[\w-]*(?:password|passwd|secret|token|api[_ -]?key|şifre|parola)[\w-]*\s*[:=]\s*\S+/
+    /\bSG\.[\w-]{16,}\.[\w-]{16,}/,
+    /\bwhsec_[\w-]{16,}/,
+    /\bGOCSPX-[\w-]{16,}/,
+    /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9]+/,
+    /\b[\w-]*(?:password|passwd|secret|token|api[_ -]?key|şifre|parola)[\w-]*\s*[:=]\s*\S+/,
   ]
     .map((pattern) => pattern.source)
     .join('|'),
